@@ -2,13 +2,14 @@ package api
 
 import (
 	"context"
-	"cycle/api/v1"
+	v1 "cycle/api/v1"
 	"cycle/config"
 	"net/http"
 
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
 	"github.com/wyx0k/fkit"
+	"github.com/wyx0k/fkit/log"
 )
 
 func Init(ctx *fkit.FkitContext[config.Config]) (fkit.CloseHook[config.Config], error) {
@@ -31,9 +32,9 @@ func Init(ctx *fkit.FkitContext[config.Config]) (fkit.CloseHook[config.Config], 
 	srv := &http.Server{Addr: ":" + port, Handler: r}
 
 	go func() {
-		ctx.Logger().Infof("[api] listening on :%s", port)
+		log.Infof("[api] listening on :%s", port)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			ctx.Logger().Errorf("[api] server error: %v", err)
+			log.Errorf("[api] server error: %v", err)
 		}
 	}()
 

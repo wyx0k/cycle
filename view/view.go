@@ -85,7 +85,7 @@ func (v *ViewTree) Upsert(path, source string, data any, temp bool) {
 		models.UpsertViewNode(path, source, data)
 	}
 	exchange.GetExchange().Publish(viewTopic, &ViewMsg{Op: OpUpsert, Path: path, Source: source, Data: data})
-	log.Infof("[view] %s:%s updated")
+	log.Infof("[view] [s]%s:%s updated", path, source)
 }
 
 // Del removes the source entry at path, deletes from DB, and publishes.
@@ -148,9 +148,16 @@ func buildNodeView(n *node) *NodeView {
 	return nv
 }
 
-// Query returns the subtree rooted at path. Returns nil if path not found.
-// If path is empty, returns only the first-level children (keys with empty sources/children).
+// Query returns the node at path.
+// - path empty: returns first-level children keys only.
+// - path ends with "*": returns full subtree rooted at the prefix.
+// - otherwise: returns sources and one-level children keys of the exact node.
 func (v *ViewTree) Query(path string) *NodeView {
+	deep := strings.HasSuffix(path, "*")
+	if deep {
+		path = strings.TrimRight(strings.TrimSuffix(path, "*"), "|")
+	}
+
 	segs := splitPath(path)
 	v.mu.RLock()
 	defer v.mu.RUnlock()
@@ -162,17 +169,26 @@ func (v *ViewTree) Query(path string) *NodeView {
 		}
 		n = child
 	}
-	if path == "" {
-		nv := &NodeView{}
-		if len(n.children) > 0 {
-			nv.Children = make(map[string]*NodeView, len(n.children))
-			for k := range n.children {
-				nv.Children[k] = &NodeView{}
-			}
-		}
-		return nv
+
+	if deep {
+		return buildNodeView(n)
 	}
-	return buildNodeView(n)
+
+	// shallow: sources + one-level children keys only
+	nv := &NodeView{}
+	if len(n.sources) > 0 {
+		nv.Sources = make(map[string]any, len(n.sources))
+		for k, val := range n.sources {
+			nv.Sources[k] = val
+		}
+	}
+	if len(n.children) > 0 {
+		nv.Children = make(map[string]*NodeView, len(n.children))
+		for k := range n.children {
+			nv.Children[k] = &NodeView{}
+		}
+	}
+	return nv
 }
 
 // Init is the fkit InitHook for view. Loads persisted ViewNodes into memory.
