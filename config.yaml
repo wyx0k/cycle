@@ -1,0 +1,17 @@
+log:
+  path: logs/cycle.log
+  max_size: 100
+  max_age: 30
+  max_backups: 7
+  compress: true
+
+db:
+  driver: sqlite
+  dsn: cycle.db
+
+source:
+  fs_source_dirs: []
+
+api:
+  port: "8080"
+  mode: debug

@@ -1,0 +1,3 @@
+cmd/cycle/logs/
+cmd/cycle/*.exe
+cmd/cycle/*.db
