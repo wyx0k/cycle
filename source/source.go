@@ -8,7 +8,8 @@ import (
 
 // Init is the fkit InitHook for the source package.
 func Init(ctx *fkit.FkitContext[config.Config]) (fkit.CloseHook[config.Config], error) {
-	dirs := ctx.Conf().Source.FsSourceDirs
+	c := ctx.Conf()
+	dirs := c.Source.FsSourceDirs
 	if len(dirs) == 0 {
 		return nil, nil
 	}

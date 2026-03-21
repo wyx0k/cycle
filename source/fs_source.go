@@ -23,10 +23,10 @@ func (f *fsWatcher) viewPath(absPath string) string {
 	for _, dir := range f.dirs {
 		rel, err := filepath.Rel(dir, absPath)
 		if err == nil && !strings.HasPrefix(rel, "..") {
-			return "fs/" + filepath.ToSlash(rel)
+			return "fs|" + strings.ReplaceAll(filepath.ToSlash(rel), "/", "|")
 		}
 	}
-	return "fs/" + filepath.ToSlash(filepath.Base(absPath))
+	return "fs|" + filepath.Base(absPath)
 }
 
 func (f *fsWatcher) upsertFile(absPath string) {
@@ -34,7 +34,7 @@ func (f *fsWatcher) upsertFile(absPath string) {
 	if err != nil {
 		return
 	}
-	view.GetView().Upsert(f.viewPath(absPath), fsSource, data)
+	view.GetView().Upsert(f.viewPath(absPath), fsSource, data, false)
 }
 
 func (f *fsWatcher) delFile(absPath string) {

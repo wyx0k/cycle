@@ -10,7 +10,8 @@ db:
   dsn: cycle.db
 
 source:
-  fs_source_dirs: []
+  fs_source_dirs: 
+  - E:\\test
 
 api:
   port: "8080"

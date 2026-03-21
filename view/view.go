@@ -9,6 +9,7 @@ import (
 	"cycle/models"
 
 	"github.com/wyx0k/fkit"
+	"github.com/wyx0k/fkit/log"
 )
 
 const viewTopic = "view"
@@ -53,11 +54,11 @@ var GetView = sync.OnceValue(func() *ViewTree {
 })
 
 func splitPath(path string) []string {
-	path = strings.Trim(path, "/")
+	path = strings.Trim(path, "|")
 	if path == "" {
 		return nil
 	}
-	return strings.Split(path, "/")
+	return strings.Split(path, "|")
 }
 
 func (v *ViewTree) upsertMem(path, source string, data any) {
@@ -74,14 +75,17 @@ func (v *ViewTree) upsertMem(path, source string, data any) {
 	n.sources[source] = data
 }
 
-// Upsert sets data for the given source at path, persists to DB, and publishes.
-func (v *ViewTree) Upsert(path, source string, data any) {
+// Upsert sets data for the given source at path, publishes, and persists to DB unless temp is true.
+func (v *ViewTree) Upsert(path, source string, data any, temp bool) {
 	v.mu.Lock()
 	v.upsertMem(path, source, data)
 	v.mu.Unlock()
 
-	models.UpsertViewNode(path, source, data)
+	if !temp {
+		models.UpsertViewNode(path, source, data)
+	}
 	exchange.GetExchange().Publish(viewTopic, &ViewMsg{Op: OpUpsert, Path: path, Source: source, Data: data})
+	log.Infof("[view] %s:%s updated")
 }
 
 // Del removes the source entry at path, deletes from DB, and publishes.
@@ -119,6 +123,56 @@ func (v *ViewTree) Get(path, source string) (any, bool) {
 	}
 	data, ok := n.sources[source]
 	return data, ok
+}
+
+// NodeView is the tree-shaped result returned by Query.
+type NodeView struct {
+	Sources  map[string]any       `json:"sources,omitempty"`
+	Children map[string]*NodeView `json:"children,omitempty"`
+}
+
+func buildNodeView(n *node) *NodeView {
+	nv := &NodeView{}
+	if len(n.sources) > 0 {
+		nv.Sources = make(map[string]any, len(n.sources))
+		for k, v := range n.sources {
+			nv.Sources[k] = v
+		}
+	}
+	if len(n.children) > 0 {
+		nv.Children = make(map[string]*NodeView, len(n.children))
+		for k, child := range n.children {
+			nv.Children[k] = buildNodeView(child)
+		}
+	}
+	return nv
+}
+
+// Query returns the subtree rooted at path. Returns nil if path not found.
+// If path is empty, returns only the first-level children (keys with empty sources/children).
+func (v *ViewTree) Query(path string) *NodeView {
+	segs := splitPath(path)
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	n := v.root
+	for _, seg := range segs {
+		child, ok := n.children[seg]
+		if !ok {
+			return nil
+		}
+		n = child
+	}
+	if path == "" {
+		nv := &NodeView{}
+		if len(n.children) > 0 {
+			nv.Children = make(map[string]*NodeView, len(n.children))
+			for k := range n.children {
+				nv.Children[k] = &NodeView{}
+			}
+		}
+		return nv
+	}
+	return buildNodeView(n)
 }
 
 // Init is the fkit InitHook for view. Loads persisted ViewNodes into memory.
