@@ -80,13 +80,6 @@ func (w *sourceWorker) reload(allRules []models.PromRule) {
 	}
 }
 
-// reloadSource updates the source config itself (URL/interval/selector changes).
-func (w *sourceWorker) reloadSource(src models.PromSource) {
-	w.mu.Lock()
-	w.src = src
-	w.mu.Unlock()
-}
-
 func (w *sourceWorker) tick(ctx context.Context) {
 	w.mu.RLock()
 	groups := w.groups
@@ -142,7 +135,7 @@ func (w *sourceWorker) execGroup(ctx context.Context, src models.PromSource, rul
 				pd = NewPromData()
 			}
 			pd.Update(rule.name, entry)
-			view.GetView().Upsert(vpath, sourceName, pd, true)
+			view.GetView().Upsert(vpath, sourceName, pd, false)
 		}
 	}
 }

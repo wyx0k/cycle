@@ -1,6 +1,7 @@
 package prom
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"time"
@@ -21,6 +22,8 @@ type Manager struct {
 	mu        sync.RWMutex
 	workers   map[uint]*sourceWorker // keyed by PromSource.ID
 	groupSize int
+	// startWorker launches a new worker goroutine; captured from fkit ctx at Start time.
+	startWorker func(src models.PromSource) error
 }
 
 var globalManager *Manager
@@ -35,6 +38,10 @@ func Start[T any](ctx *fkit.FkitContext[T], groupSize int) error {
 		workers:   make(map[uint]*sourceWorker),
 		groupSize: groupSize,
 	}
+	// capture ctx capabilities so NotifySourceChanged can start new workers later
+	m.startWorker = func(src models.PromSource) error {
+		return addWorker(m, src, ctx)
+	}
 	globalManager = m
 
 	sources, err := models.ListPromSources()
@@ -45,33 +52,18 @@ func Start[T any](ctx *fkit.FkitContext[T], groupSize int) error {
 		if !src.Enabled {
 			continue
 		}
-		if err := addWorker(m, src, ctx); err != nil {
+		if err := m.startWorker(src); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// StartOne starts a single new source worker at runtime (e.g. after API create).
-func StartOne[T any](sourceID uint, ctx *fkit.FkitContext[T]) error {
-	if globalManager == nil {
-		return fmt.Errorf("prom: manager not initialised")
-	}
-	src, err := models.GetPromSource(sourceID)
-	if err != nil {
-		return fmt.Errorf("prom: source %d not found: %w", sourceID, err)
-	}
-	if !src.Enabled {
-		return nil
-	}
-	return addWorker(globalManager, *src, ctx)
-}
-
 // NotifySourceChanged is called by the service layer after a PromSource is
-// created, updated, or deleted. It performs an incremental adjustment:
-// - updated source → update config + trigger rule reload
-// - disabled/deleted → stop the worker
-// For new sources, call StartOne explicitly after creation.
+// created, updated, or deleted.
+// - new/re-enabled source  → start a new worker
+// - updated source         → update config + trigger rule reload
+// - disabled/deleted       → stop the worker
 func NotifySourceChanged(sourceID uint) {
 	if globalManager == nil {
 		return
@@ -79,10 +71,10 @@ func NotifySourceChanged(sourceID uint) {
 	src, err := models.GetPromSource(sourceID)
 
 	globalManager.mu.RLock()
-	w, exists := globalManager.workers[sourceID]
+	_, exists := globalManager.workers[sourceID]
 	globalManager.mu.RUnlock()
 
-	// deleted or disabled
+	// deleted or disabled — stop if running
 	if err != nil || !src.Enabled {
 		if exists {
 			globalManager.stopWorker(sourceID)
@@ -92,9 +84,17 @@ func NotifySourceChanged(sourceID uint) {
 	}
 
 	if exists {
-		w.reloadSource(*src)
-		w.triggerReload()
-		log.Infof("[prom] source %q config updated", src.Name)
+		// stop the old worker and start a fresh one with the new config
+		globalManager.stopWorker(sourceID)
+		if err := globalManager.startWorker(*src); err != nil {
+			log.Warnf("[prom] source %q failed to restart: %v", src.Name, err)
+		}
+		log.Infof("[prom] source %q restarted with new config", src.Name)
+	} else {
+		// new source — start a worker
+		if err := globalManager.startWorker(*src); err != nil {
+			log.Warnf("[prom] source %q failed to start: %v", src.Name, err)
+		}
 	}
 }
 
@@ -129,10 +129,13 @@ func addWorker[T any](m *Manager, src models.PromSource, ctx *fkit.FkitContext[T
 		return fmt.Errorf("prom: source %q create client: %w", src.Name, err)
 	}
 	w := newSourceWorker(src, promv1.NewAPI(client), m.groupSize)
-	runCtx := ctx.Ctx()
+
+	// give the worker its own cancel so stopWorker can terminate its goroutine
+	workerCtx, cancel := context.WithCancel(ctx.Ctx())
+	w.cancel = cancel
 
 	ctx.SafeGo(func() {
-		w.run(runCtx, interval, models.ListPromRules)
+		w.run(workerCtx, interval, models.ListPromRules)
 	}, "prom:"+src.Name)
 
 	m.mu.Lock()

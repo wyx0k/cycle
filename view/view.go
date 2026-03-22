@@ -85,7 +85,7 @@ func (v *ViewTree) Upsert(path, source string, data any, temp bool) {
 		models.UpsertViewNode(path, source, data)
 	}
 	exchange.GetExchange().Publish(viewTopic, &ViewMsg{Op: OpUpsert, Path: path, Source: source, Data: data})
-	log.Infof("[view] [s]%s:%s updated", path, source)
+	log.Debugf("[view] [s]%s:%s updated", path, source)
 }
 
 // Del removes the source entry at path, deletes from DB, and publishes.
@@ -131,9 +131,9 @@ type NodeView struct {
 	Children map[string]*NodeView `json:"children,omitempty"`
 }
 
-func buildNodeView(n *node) *NodeView {
+func buildNodeView(n *node, showSource bool) *NodeView {
 	nv := &NodeView{}
-	if len(n.sources) > 0 {
+	if showSource && len(n.sources) > 0 {
 		nv.Sources = make(map[string]any, len(n.sources))
 		for k, v := range n.sources {
 			nv.Sources[k] = v
@@ -142,7 +142,7 @@ func buildNodeView(n *node) *NodeView {
 	if len(n.children) > 0 {
 		nv.Children = make(map[string]*NodeView, len(n.children))
 		for k, child := range n.children {
-			nv.Children[k] = buildNodeView(child)
+			nv.Children[k] = buildNodeView(child, showSource)
 		}
 	}
 	return nv
@@ -151,8 +151,9 @@ func buildNodeView(n *node) *NodeView {
 // Query returns the node at path.
 // - path empty: returns first-level children keys only.
 // - path ends with "*": returns full subtree rooted at the prefix.
-// - otherwise: returns sources and one-level children keys of the exact node.
-func (v *ViewTree) Query(path string) *NodeView {
+// - otherwise: returns sources (if showSource) and one-level children keys of the exact node.
+// showSource controls whether sources data is included at every level.
+func (v *ViewTree) Query(path string, showSource bool) *NodeView {
 	deep := strings.HasSuffix(path, "*")
 	if deep {
 		path = strings.TrimRight(strings.TrimSuffix(path, "*"), "|")
@@ -171,12 +172,12 @@ func (v *ViewTree) Query(path string) *NodeView {
 	}
 
 	if deep {
-		return buildNodeView(n)
+		return buildNodeView(n, showSource)
 	}
 
-	// shallow: sources + one-level children keys only
+	// shallow: sources (if showSource) + one-level children keys only
 	nv := &NodeView{}
-	if len(n.sources) > 0 {
+	if showSource && len(n.sources) > 0 {
 		nv.Sources = make(map[string]any, len(n.sources))
 		for k, val := range n.sources {
 			nv.Sources[k] = val

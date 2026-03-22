@@ -1,6 +1,7 @@
 package prom
 
 import (
+	"encoding/json"
 	"sync"
 	"time"
 )
@@ -66,4 +67,30 @@ func (d *PromData) ChangedSince(versionID uint64) []string {
 		}
 	}
 	return names
+}
+
+// MarshalJSON serialises as map[ruleName]PromEntry (version is runtime-only).
+func (d *PromData) MarshalJSON() ([]byte, error) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	m := make(map[string]PromEntry, len(d.rules))
+	for name, re := range d.rules {
+		m[name] = re.entry
+	}
+	return json.Marshal(m)
+}
+
+// UnmarshalJSON restores from map[ruleName]PromEntry; versions start at 0.
+func (d *PromData) UnmarshalJSON(b []byte) error {
+	var m map[string]PromEntry
+	if err := json.Unmarshal(b, &m); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.rules = make(map[string]*ruleEntry, len(m))
+	for name, entry := range m {
+		d.rules[name] = &ruleEntry{entry: entry}
+	}
+	return nil
 }

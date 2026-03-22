@@ -14,7 +14,8 @@ func registerView(r *gin.RouterGroup) {
 
 func handleQueryView(c *gin.Context) {
 	path := c.Query("path")
-	result := service.GetService().QueryView(path)
+	showSource := c.Query("show_source") == "true"
+	result := service.GetService().QueryView(path, showSource)
 	if result == nil {
 		c.JSON(http.StatusNotFound, resp.Fail(404, "path not found"))
 		return
