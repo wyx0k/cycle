@@ -106,6 +106,7 @@ func (w *sourceWorker) execGroup(ctx context.Context, src models.PromSource, rul
 		result, warnings, err := w.api.Query(ctx, rule.expr, time.Now())
 		if err != nil {
 			log.Warnf("[prom] %s rule %q query error: %v", src.Name, rule.name, err)
+			view.GetView().Upsert("prom|"+src.Name+"|"+rule.name, sourceName, err.Error(), true)
 			continue
 		}
 		if len(warnings) > 0 {
@@ -135,7 +136,7 @@ func (w *sourceWorker) execGroup(ctx context.Context, src models.PromSource, rul
 				pd = NewPromData()
 			}
 			pd.Update(rule.name, entry)
-			view.GetView().Upsert(vpath, sourceName, pd, false)
+			view.GetView().Upsert(vpath, sourceName, pd, true)
 		}
 	}
 }

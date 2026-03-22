@@ -85,7 +85,7 @@ func (v *ViewTree) Upsert(path, source string, data any, temp bool) {
 		models.UpsertViewNode(path, source, data)
 	}
 	exchange.GetExchange().Publish(viewTopic, &ViewMsg{Op: OpUpsert, Path: path, Source: source, Data: data})
-	log.Debugf("[view] [s]%s:%s updated", path, source)
+	log.Debugf("[view] [source %s]:%s updated", source, path)
 }
 
 // Del removes the source entry at path, deletes from DB, and publishes.
