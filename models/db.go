@@ -45,6 +45,8 @@ func Init(ctx *fkit.FkitContext[config.Config]) (fkit.CloseHook[config.Config], 
 func migrate() error {
 	return globalDB.AutoMigrate(
 		&ViewNode{},
+		&PromSource{},
+		&PromRule{},
 	)
 }
 

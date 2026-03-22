@@ -10,7 +10,8 @@ type DBConf struct {
 }
 
 type SourceConf struct {
-	FsSourceDirs []string `yaml:"fs_source_dirs"`
+	FsSourceDirs  []string `yaml:"fs_source_dirs"`
+	PromGroupSize int      `yaml:"prom_group_size"` // rules per goroutine per tick, default 5
 }
 
 type ApiConf struct {
