@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"cycle/exchange"
 	"cycle/models"
@@ -46,8 +48,10 @@ func newNode() *node {
 
 // ViewTree is the singleton view tree. Access via GetView().
 type ViewTree struct {
-	mu   sync.RWMutex
-	root *node
+	mu            sync.RWMutex
+	root          *node
+	dataVersion   atomic.Int64 // updated on every Upsert/Del
+	structVersion atomic.Int64 // updated only when paths are added or pruned
 }
 
 // GetView returns the global singleton view tree.
@@ -63,7 +67,7 @@ func splitPath(path string) []string {
 	return strings.Split(path, "|")
 }
 
-func (v *ViewTree) upsertMem(path, source string, data any, temp bool) {
+func (v *ViewTree) upsertMem(path, source string, data any, temp bool) (isNew bool) {
 	segs := splitPath(path)
 	n := v.root
 	for _, seg := range segs {
@@ -71,23 +75,50 @@ func (v *ViewTree) upsertMem(path, source string, data any, temp bool) {
 		if !ok {
 			child = newNode()
 			n.children[seg] = child
+			isNew = true
 		}
 		n = child
 	}
 	n.sources[source] = data
 	n.temps[source] = temp
+	return
+}
+
+// DataVersion returns the unix timestamp (seconds) of the last data mutation.
+func (v *ViewTree) DataVersion() int64 {
+	return v.dataVersion.Load()
+}
+
+// StructVersion returns the unix timestamp (seconds) of the last structural change (path added or pruned).
+func (v *ViewTree) StructVersion() int64 {
+	return v.structVersion.Load()
+}
+
+func (v *ViewTree) bumpData() {
+	v.dataVersion.Store(time.Now().Unix())
+}
+
+func (v *ViewTree) bumpStruct() {
+	now := time.Now().Unix()
+	v.structVersion.Store(now)
+	v.dataVersion.Store(now)
 }
 
 // Upsert sets data for the given source at path, publishes, and persists to DB unless temp is true.
 func (v *ViewTree) Upsert(path, source string, data any, temp bool) {
 	v.mu.Lock()
-	v.upsertMem(path, source, data, temp)
+	isNew := v.upsertMem(path, source, data, temp)
 	v.mu.Unlock()
 
 	if !temp {
 		if err := models.UpsertViewNode(path, source, data); err != nil {
 			log.Warnf("[view] persist failed path=%s source=%s: %v", path, source, err)
 		}
+	}
+	if isNew {
+		v.bumpStruct()
+	} else {
+		v.bumpData()
 	}
 	exchange.GetExchange().Publish(viewTopic, &ViewMsg{Op: OpUpsert, Path: path, Source: source, Data: data})
 	log.Debugf("[view] [source %s]:%s updated", source, path)
@@ -119,10 +150,12 @@ func (v *ViewTree) Del(path, source string) {
 	delete(n.temps, source)
 
 	// prune empty nodes bottom-up
+	pruned := false
 	for i := len(segs) - 1; i >= 0; i-- {
 		cur := parents[i].children[segs[i]]
 		if len(cur.sources) == 0 && len(cur.children) == 0 {
 			delete(parents[i].children, segs[i])
+			pruned = true
 		} else {
 			break
 		}
@@ -131,6 +164,11 @@ func (v *ViewTree) Del(path, source string) {
 
 	if !temp {
 		models.DelViewNode(path, source)
+	}
+	if pruned {
+		v.bumpStruct()
+	} else {
+		v.bumpData()
 	}
 	exchange.GetExchange().Publish(viewTopic, &ViewMsg{Op: OpDel, Path: path, Source: source})
 }

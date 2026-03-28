@@ -57,6 +57,28 @@
 
 成功返回视图节点数据；路径不存在返回 404。
 
+### GET /api/v1/view/version
+
+查询视图树的当前版本号。
+
+- `data_version`：任何 Upsert/Del 都会更新，unix 时间戳（秒）
+- `struct_version`：仅当路径结构发生变化时更新（新建节点或节点被 prune）
+
+返回示例:
+
+```json
+{
+  "code": 0,
+  "msg": "success",
+  "data": {
+    "data_version": 1711612800,
+    "struct_version": 1711612700
+  }
+}
+```
+
+无变更时两个字段均返回 0。
+
 ---
 
 ## Prometheus Source 管理

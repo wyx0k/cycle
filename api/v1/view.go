@@ -3,6 +3,7 @@ package v1
 import (
 	"cycle/api/resp"
 	"cycle/service"
+	"cycle/view"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -10,6 +11,7 @@ import (
 
 func registerView(r *gin.RouterGroup) {
 	r.GET("/view", handleQueryView)
+	r.GET("/view/version", handleViewVersion)
 }
 
 func handleQueryView(c *gin.Context) {
@@ -21,4 +23,12 @@ func handleQueryView(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, resp.Success(result))
+}
+
+func handleViewVersion(c *gin.Context) {
+	vt := view.GetView()
+	c.JSON(http.StatusOK, resp.Success(gin.H{
+		"data_version":   vt.DataVersion(),
+		"struct_version": vt.StructVersion(),
+	}))
 }
