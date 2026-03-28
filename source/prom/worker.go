@@ -25,6 +25,10 @@ type sourceWorker struct {
 	mu     sync.RWMutex
 	groups [][]activeRule // current rule groups, each run in its own goroutine per tick
 
+	// tracks which vpaths each rule wrote to last tick, for recovery cleanup
+	prevPaths   map[string]map[string]bool // ruleName → set of vpaths
+	prevPathsMu sync.Mutex
+
 	reloadCh chan struct{}
 	cancel   context.CancelFunc
 }
@@ -34,6 +38,7 @@ func newSourceWorker(src models.PromSource, api promv1.API, groupSize int) *sour
 		src:       src,
 		api:       api,
 		groupSize: groupSize,
+		prevPaths: make(map[string]map[string]bool),
 		reloadCh:  make(chan struct{}, 1),
 	}
 }
@@ -78,6 +83,21 @@ func (w *sourceWorker) reload(allRules []models.PromRule) {
 		w.groups = newGroups
 		log.Infof("[prom] source %q reloaded: %d rules in %d groups", w.src.Name, countRules(newGroups), len(newGroups))
 	}
+
+	// clean up prevPaths entries for rules that no longer exist
+	newRuleNames := make(map[string]bool)
+	for _, g := range newGroups {
+		for _, r := range g {
+			newRuleNames[r.name] = true
+		}
+	}
+	w.prevPathsMu.Lock()
+	for name := range w.prevPaths {
+		if !newRuleNames[name] {
+			delete(w.prevPaths, name)
+		}
+	}
+	w.prevPathsMu.Unlock()
 }
 
 func (w *sourceWorker) tick(ctx context.Context) {
@@ -104,18 +124,24 @@ func (w *sourceWorker) tick(ctx context.Context) {
 func (w *sourceWorker) execGroup(ctx context.Context, src models.PromSource, rules []activeRule) {
 	for _, rule := range rules {
 		result, warnings, err := w.api.Query(ctx, rule.expr, time.Now())
+		errPath := "prom|" + src.Name + "|" + rule.name
 		if err != nil {
+			queryErrData := map[string]string{"name": "Prometheus规则语句查询失败", "rule_name": rule.name, "data_source": src.Name, "error": err.Error()}
 			log.Warnf("[prom] %s rule %q query error: %v", src.Name, rule.name, err)
-			view.GetView().Upsert("prom|"+src.Name+"|"+rule.name, sourceName, err.Error(), true)
+			view.GetView().Upsert(errPath, sourceName, queryErrData, true)
 			continue
 		}
+		// clear previous error node if query recovered
+		view.GetView().Del(errPath, sourceName)
 		if len(warnings) > 0 {
 			log.Warnf("[prom] %s rule %q warnings: %v", src.Name, rule.name, warnings)
 		}
 		vec, ok := result.(prommodel.Vector)
-		if !ok || len(vec) == 0 {
-			continue
+		if !ok {
+			vec = nil
 		}
+
+		curPaths := make(map[string]bool, len(vec))
 		for _, sample := range vec {
 			labels := make(map[string]string, len(sample.Metric))
 			for k, v := range sample.Metric {
@@ -127,6 +153,7 @@ func (w *sourceWorker) execGroup(ctx context.Context, src models.PromSource, rul
 				Timestamp: sample.Timestamp.Time(),
 			}
 			vpath := viewPath(src, labels)
+			curPaths[vpath] = true
 			raw, ok := view.GetView().Get(vpath, sourceName)
 			var pd *PromData
 			if ok {
@@ -137,6 +164,31 @@ func (w *sourceWorker) execGroup(ctx context.Context, src models.PromSource, rul
 			}
 			pd.Update(rule.name, entry)
 			view.GetView().Upsert(vpath, sourceName, pd, true)
+		}
+
+		// clean up vpaths that had data last tick but not this tick
+		w.prevPathsMu.Lock()
+		prev := w.prevPaths[rule.name]
+		w.prevPaths[rule.name] = curPaths
+		w.prevPathsMu.Unlock()
+
+		for vpath := range prev {
+			if curPaths[vpath] {
+				continue
+			}
+			raw, ok := view.GetView().Get(vpath, sourceName)
+			if !ok {
+				continue
+			}
+			pd, _ := raw.(*PromData)
+			if pd == nil {
+				continue
+			}
+			if pd.Delete(rule.name) {
+				view.GetView().Del(vpath, sourceName)
+			} else {
+				view.GetView().Upsert(vpath, sourceName, pd, true)
+			}
 		}
 	}
 }

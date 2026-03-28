@@ -38,6 +38,21 @@ func (d *PromData) Update(name string, entry PromEntry) {
 	d.rules[name] = &ruleEntry{entry: entry, version: d.version}
 }
 
+// Delete removes the entry for the given rule name. Returns true if the map is now empty.
+func (d *PromData) Delete(name string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.rules, name)
+	return len(d.rules) == 0
+}
+
+// Len returns the number of rule entries.
+func (d *PromData) Len() int {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return len(d.rules)
+}
+
 // Version returns the current global version of this PromData.
 func (d *PromData) Version() uint64 {
 	d.mu.RLock()

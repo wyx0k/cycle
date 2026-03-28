@@ -4,104 +4,97 @@ import (
 	"strings"
 	"sync"
 
+	"cycle/config"
 	"cycle/exchange"
 	"cycle/view"
 
 	"github.com/wyx0k/fkit"
 )
 
-// ReactorRegistryInfo describes a single path+source subscription within a Reactor.
-type ReactorRegistryInfo struct {
-	Path    string
-	Source  string
-	Handler func(msg *view.ViewMsg)
+// ReactorPattern describes a single path+source routing pattern.
+type ReactorPattern struct {
+	Path   string
+	Source string
 }
 
 // Reactor is implemented by any component that wants to react to view changes.
 type Reactor interface {
-	RegistryInfo() []ReactorRegistryInfo
 	Handle(msg *view.ViewMsg)
 }
 
-// entry holds a compiled registration for fast dispatch.
-type entry struct {
-	path    string
-	source  string
-	handler func(msg *view.ViewMsg)
+// reactorEntry holds a reactor and its routing patterns.
+type reactorEntry struct {
+	reactor  Reactor
+	patterns []ReactorPattern
 }
 
 // ReactorMgr dispatches view messages to registered reactors.
 type ReactorMgr struct {
 	mu      sync.RWMutex
-	entries []entry
+	entries []reactorEntry
 }
 
 var GetReactorManager = sync.OnceValue(func() *ReactorMgr {
 	return &ReactorMgr{}
 })
 
-// Register adds a Reactor's subscriptions to the manager.
-func (m *ReactorMgr) Register(r Reactor) {
-	infos := r.RegistryInfo()
-	entries := make([]entry, 0, len(infos))
-	for _, info := range infos {
-		entries = append(entries, entry{
-			path:    strings.TrimRight(info.Path, "/"),
-			source:  info.Source,
-			handler: info.Handler,
-		})
-	}
+// Register adds a Reactor with its routing patterns to the manager.
+func (m *ReactorMgr) Register(r Reactor, patterns []ReactorPattern) {
 	m.mu.Lock()
-	m.entries = append(m.entries, entries...)
+	m.entries = append(m.entries, reactorEntry{reactor: r, patterns: patterns})
 	m.mu.Unlock()
 }
 
-// dispatch fans out a ViewMsg to all matching entries.
-// Path matching rules:
-//   - "" or "*"    → any path
-//   - "a/b/*"      → prefix match: "a/b", "a/b/c", "a/b/c/d"
-//   - "a/b"        → exact match only
-//
-// Source matching rules:
-//   - "" or "*"    → any source
-//   - "sensor"     → exact match only
+// dispatch fans out a ViewMsg to all matching reactors.
+// For each reactor, patterns are OR-matched; first match triggers Handle once (no duplicates).
 func (m *ReactorMgr) dispatch(msg *view.ViewMsg) {
-	msgPath := strings.TrimRight(msg.Path, "/")
-
 	m.mu.RLock()
 	entries := m.entries
 	m.mu.RUnlock()
 
 	for _, e := range entries {
-		if !matchPath(e.path, msgPath) {
-			continue
+		for _, p := range e.patterns {
+			if matchPath(p.Path, msg.Path) && matchSource(p.Source, msg.Source) {
+				e.reactor.Handle(msg)
+				break
+			}
 		}
-		if e.source != "" && e.source != "*" && e.source != msg.Source {
-			continue
-		}
-		e.handler(msg)
 	}
 }
 
-// matchPath matches registered pattern against msgPath.
-//
-//   - ""  or "*"        → match any path
-//   - "device/*"        → prefix match: matches "device/x", "device/x/y", etc.
-//   - "device"          → exact match only
+// matchPath matches a registered pattern against msgPath. Path separator is "|".
+//   - "" or "*"   → match any path
+//   - "a|b*"      → prefix match: "a|b", "a|b|c", etc.
+//   - "a|b"       → exact match only
 func matchPath(registered, msgPath string) bool {
 	if registered == "" || registered == "*" {
 		return true
 	}
-	if strings.HasSuffix(registered, "/*") {
-		prefix := registered[:len(registered)-2]
-		return msgPath == prefix || strings.HasPrefix(msgPath, prefix+"/")
+	if strings.HasSuffix(registered, "*") {
+		prefix := strings.TrimRight(registered[:len(registered)-1], "|")
+		return msgPath == prefix || strings.HasPrefix(msgPath, prefix+"|")
 	}
 	return registered == msgPath
 }
 
-// Init is the fkit InitHook for reactor. Subscribes to the "view" topic.
+// matchSource matches a registered source pattern against msgSource.
+//   - "" or "*"   → match any source
+//   - "foo*"      → prefix match
+//   - "foo"       → exact match only
+func matchSource(registered, msgSource string) bool {
+	if registered == "" || registered == "*" {
+		return true
+	}
+	if strings.HasSuffix(registered, "*") {
+		return strings.HasPrefix(msgSource, registered[:len(registered)-1])
+	}
+	return registered == msgSource
+}
+
+// Init is the fkit InitHook for reactor. Subscribes to the "view" topic
+// and initialises sub-reactors (e.g. alert reactor).
 // exchange.Init must run before this hook.
-func Init[T any](_ *fkit.FkitContext[T]) (fkit.CloseHook[T], error) {
+func Init(ctx *fkit.FkitContext[config.Config]) (fkit.CloseHook[config.Config], error) {
 	m := GetReactorManager()
 	sub := exchange.GetExchange().Subscribe("view", func(msg *exchange.Msg) {
 		vm, ok := msg.Data.(*view.ViewMsg)
@@ -110,7 +103,12 @@ func Init[T any](_ *fkit.FkitContext[T]) (fkit.CloseHook[T], error) {
 		}
 		m.dispatch(vm)
 	})
-	return func(_ *fkit.FkitContext[T], _ int) error {
+
+	if _, err := InitAlertReactor(ctx, m); err != nil {
+		return nil, err
+	}
+
+	return func(_ *fkit.FkitContext[config.Config], _ int) error {
 		exchange.GetExchange().Unsubscribe("view", sub)
 		return nil
 	}, nil

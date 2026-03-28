@@ -19,11 +19,19 @@ type ApiConf struct {
 	Mode string `yaml:"mode"` // debug, release, test
 }
 
+type AlertConf struct {
+	TriggerMin  int      `yaml:"trigger_min"`  // minutes of continuous presence before alert fires, default 5
+	RecoverMin  int      `yaml:"recover_min"`  // minutes of continuous absence before alert recovers, default 5
+	PathPrefix  []string `yaml:"path_prefix"`  // view path prefixes to watch, "*" = all
+	Sources     []string `yaml:"sources"`      // source names to observe: exact, "foo*" prefix, "*" all
+}
+
 type Config struct {
 	Log    log.LogConf `yaml:"log"`
 	DB     DBConf      `yaml:"db"`
 	Source SourceConf  `yaml:"source"`
 	Api    ApiConf     `yaml:"api"`
+	Alert  AlertConf   `yaml:"alert"`
 }
 
 func (c Config) LogConf() log.LogConf { return c.Log }

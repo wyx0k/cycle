@@ -74,7 +74,11 @@ func (f *fsWatcher) watch() {
 				if info.IsDir() {
 					f.watcher.Add(absPath)
 					filepath.Walk(absPath, func(p string, fi os.FileInfo, e error) error {
-						if e == nil && !fi.IsDir() {
+						if e != nil {
+							log.Warnf("[fs_source] walk error: %v", e)
+							return nil
+						}
+						if !fi.IsDir() {
 							f.upsertFile(p)
 						}
 						return nil

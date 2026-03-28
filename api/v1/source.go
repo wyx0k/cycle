@@ -21,7 +21,7 @@ type updateSourceDataReq struct {
 func handleUpdateSourceData(c *gin.Context) {
 	path := c.Query("path")
 	source := c.Query("source")
-	temp := c.GetBool("is_temp")
+	temp := c.Query("temp") == "true"
 	if path == "" || source == "" {
 		c.JSON(http.StatusBadRequest, resp.Fail(400, "path and source are required"))
 		return

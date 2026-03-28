@@ -29,7 +29,7 @@ func main() {
 		exchange.Init,
 		models.Init,
 		view.Init[config.Config],
-		reactor.Init[config.Config],
+		reactor.Init,
 		source.Init,
 		service.Init,
 		api.Init,

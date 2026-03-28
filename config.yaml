@@ -16,3 +16,12 @@ source:
 api:
   port: "8080"
   mode: debug
+
+alert:
+  trigger_min: 2       # 持续出现多少分钟后触发告警
+  recover_min: 2       # 持续消失多少分钟后恢复告警
+  path_prefix:         # 监听的 view 路径前缀，支持 "foo*" 前缀匹配，"*" 匹配全部
+    - "assets*"
+    - "prom*"
+  sources:             # 监听的 source 名称，支持 "foo*" 前缀匹配，"*" 匹配全部
+    - "prom"

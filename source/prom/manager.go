@@ -42,7 +42,6 @@ func Start[T any](ctx *fkit.FkitContext[T], groupSize int) error {
 	m.startWorker = func(src models.PromSource) error {
 		return addWorker(m, src, ctx)
 	}
-	globalManager = m
 
 	sources, err := models.ListPromSources()
 	if err != nil {
@@ -56,6 +55,7 @@ func Start[T any](ctx *fkit.FkitContext[T], groupSize int) error {
 			return err
 		}
 	}
+	globalManager = m
 	return nil
 }
 

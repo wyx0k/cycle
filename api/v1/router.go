@@ -6,4 +6,5 @@ func Router(r *gin.RouterGroup) {
 	registerSource(r)
 	registerView(r)
 	registerPromSource(r)
+	registerAlert(r)
 }

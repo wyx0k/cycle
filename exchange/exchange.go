@@ -68,7 +68,7 @@ func (s *Subscriber) send(msg *Msg) {
 	s.queue = append(s.queue, msg)
 	qlen := len(s.queue)
 	s.mu.Unlock()
-	if qlen == slowConsumerThreshold {
+	if qlen >= slowConsumerThreshold {
 		log.Warnf("[exchange] slow consumer on topic %q: queue depth reached %d", s.topic, qlen)
 	}
 	s.cond.Signal()

@@ -33,12 +33,14 @@ type ViewMsg struct {
 type node struct {
 	children map[string]*node
 	sources  map[string]any
+	temps    map[string]bool // tracks which sources are temp (skip DB)
 }
 
 func newNode() *node {
 	return &node{
 		children: make(map[string]*node),
 		sources:  make(map[string]any),
+		temps:    make(map[string]bool),
 	}
 }
 
@@ -61,7 +63,7 @@ func splitPath(path string) []string {
 	return strings.Split(path, "|")
 }
 
-func (v *ViewTree) upsertMem(path, source string, data any) {
+func (v *ViewTree) upsertMem(path, source string, data any, temp bool) {
 	segs := splitPath(path)
 	n := v.root
 	for _, seg := range segs {
@@ -73,25 +75,31 @@ func (v *ViewTree) upsertMem(path, source string, data any) {
 		n = child
 	}
 	n.sources[source] = data
+	n.temps[source] = temp
 }
 
 // Upsert sets data for the given source at path, publishes, and persists to DB unless temp is true.
 func (v *ViewTree) Upsert(path, source string, data any, temp bool) {
 	v.mu.Lock()
-	v.upsertMem(path, source, data)
+	v.upsertMem(path, source, data, temp)
 	v.mu.Unlock()
 
 	if !temp {
-		models.UpsertViewNode(path, source, data)
+		if err := models.UpsertViewNode(path, source, data); err != nil {
+			log.Warnf("[view] persist failed path=%s source=%s: %v", path, source, err)
+		}
 	}
 	exchange.GetExchange().Publish(viewTopic, &ViewMsg{Op: OpUpsert, Path: path, Source: source, Data: data})
 	log.Debugf("[view] [source %s]:%s updated", source, path)
 }
 
-// Del removes the source entry at path, deletes from DB, and publishes.
+// Del removes the source entry at path, deletes from DB (unless temp), and publishes.
+// If the node becomes empty (no sources and no children), it is pruned from the tree.
 func (v *ViewTree) Del(path, source string) {
 	v.mu.Lock()
 	segs := splitPath(path)
+	// track parent chain for pruning |a|b|c
+	parents := make([]*node, 0, len(segs))
 	n := v.root
 	for _, seg := range segs {
 		child, ok := n.children[seg]
@@ -99,12 +107,31 @@ func (v *ViewTree) Del(path, source string) {
 			v.mu.Unlock()
 			return
 		}
+		parents = append(parents, n)
 		n = child
 	}
+	if _, exist := n.sources[source]; !exist {
+		v.mu.Unlock()
+		return
+	}
+	temp := n.temps[source]
 	delete(n.sources, source)
+	delete(n.temps, source)
+
+	// prune empty nodes bottom-up
+	for i := len(segs) - 1; i >= 0; i-- {
+		cur := parents[i].children[segs[i]]
+		if len(cur.sources) == 0 && len(cur.children) == 0 {
+			delete(parents[i].children, segs[i])
+		} else {
+			break
+		}
+	}
 	v.mu.Unlock()
 
-	models.DelViewNode(path, source)
+	if !temp {
+		models.DelViewNode(path, source)
+	}
 	exchange.GetExchange().Publish(viewTopic, &ViewMsg{Op: OpDel, Path: path, Source: source})
 }
 
@@ -204,7 +231,7 @@ func Init[T any](ctx *fkit.FkitContext[T]) (fkit.CloseHook[T], error) {
 	for _, node := range nodes {
 		var data any
 		if json.Unmarshal(node.Data, &data) == nil {
-			vt.upsertMem(node.Path, node.Source, data)
+			vt.upsertMem(node.Path, node.Source, data, false)
 		}
 	}
 	vt.mu.Unlock()
